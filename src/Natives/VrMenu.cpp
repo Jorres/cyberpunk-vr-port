@@ -75,7 +75,16 @@ std::atomic<int> g_wheelHold{0};
 }
 // Also while full-body tracking calibrates: each step is a pull of both triggers, which the calibration reads from
 // OpenXR itself; the game must not get them. The sticks stay the game's, as with the menu.
-bool CapturesButtons() { return (g_liveControls.xrVrInterface != 0 && g_capture.load(std::memory_order_relaxed)) || cvr::fbt::game::Calibrating(); }
+//
+// NOT WHILE A NATIVE MENU IS UP. Start and the stick clicks are never held, so the Hub (Start) or the pause menu
+// (View) can open on top of the VR menu -- and then got no A/B/X/Y, bumpers or triggers: no confirm, no back, no
+// tabs, with the VR menu out of reach behind it (only the L3 + R3 chord got the player out). While the engine is in
+// menu mode the hold steps aside; the VR menu stays open and takes the buttons back when the native menu closes.
+// The other readers of this (WorldTouch, the scanner gesture) already stop in menu mode on their own.
+bool CapturesButtons() {
+    return (g_liveControls.xrVrInterface != 0 && g_capture.load(std::memory_order_relaxed) && g_menuModeValue == 0) ||
+           cvr::fbt::game::Calibrating();
+}
 bool WheelArmed(uint64_t now) {
     const ULONGLONG beat = g_wheelBeat.load(std::memory_order_relaxed);
     return beat != 0 && now >= beat && now - beat < 500;
