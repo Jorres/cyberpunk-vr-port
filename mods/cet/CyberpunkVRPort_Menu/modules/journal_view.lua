@@ -145,17 +145,27 @@ function J.journal(kit,p,p2)
     -- Title and objective are separate rows, with the same breathing room as the native journal.
     C.textRows(kit,details,K.upper(q.name),detailW,K.WHITE,34)
     details[#details+1]={h=28,build=function() end}
-    local firstActive=true
+    -- ONLY OBJECTIVES ARE TRACKED, NOT THEIR SUB-OBJECTIVES. The native details panel makes a trackable row of each
+    -- JournalQuestObjective only (QuestLogDetailsPanel / QuestDetailsObjectiveController); a sub-objective handed to
+    -- TrackEntry is ignored, so its row looked dead. Sub-objectives are drawn indented under their objective, without
+    -- a chip, and a tap on one tracks the objective it belongs to (D.quest lists each objective's subs right after it).
+    local firstActive=true;local parent
     for _,o in ipairs(q.objectives) do
+      if not o.sub then parent=o end
       if o.active then
-        local tracked=o.tracked or (firstActive and selected and selected.tracked);firstActive=false
-        local lines=C.wrap(K.upper(o.name),math.floor((detailW-100-CHIP_W-16)/17));local h=#lines*41+26
+        local sub=o.sub and parent~=nil
+        local target=sub and parent.hash or o.hash
+        local tracked=false
+        if not sub then tracked=o.tracked or (firstActive and selected and selected.tracked);firstActive=false end
+        local indent=sub and 36 or 0
+        local chipW=sub and 0 or CHIP_W+16
+        local lines=C.wrap(K.upper(o.name),math.floor((detailW-100-indent-chipW)/17));local h=#lines*41+26
         details[#details+1]={h=h+12,build=function(c,it,v)
-          local bg=K.roundFill(c,0,0,v.cw,h,K.CYAN,.05,6)
-          book(c,16,15,27,tracked and K.YELLOW or K.CYAN)
-          K.text(c,66,11,v.cw-90-CHIP_W-16,#lines*41,table.concat(lines,"\n"),30,K.CYAN)
-          local chip=trackChip(kit,c,v.cw-CHIP_W-14,math.floor((h-CHIP_H)/2),tracked)
-          kit.button("p2",kit.at(v.x,it.y,v),0,0,v.cw,h,function() C.perform(kit,function() return D.track(o.hash) end) end,function(hov)
+          local bg=K.roundFill(c,indent,0,v.cw-indent,h,K.CYAN,.05,6)
+          if sub then K.rect(c,indent+22,25,10,10,K.CYAN,.8) else book(c,16,15,27,tracked and K.YELLOW or K.CYAN) end
+          K.text(c,indent+66,11,v.cw-90-indent-chipW,#lines*41,table.concat(lines,"\n"),sub and 27 or 30,K.CYAN)
+          local chip=not sub and trackChip(kit,c,v.cw-CHIP_W-14,math.floor((h-CHIP_H)/2),tracked) or nil
+          kit.button("p2",kit.at(v.x,it.y,v),indent,0,v.cw-indent,h,function() C.perform(kit,function() return D.track(target) end) end,function(hov)
             bg:SetOpacity(hov and .2 or .05)
             if chip then chip:SetOpacity(hov and .3 or .08) end
           end)
