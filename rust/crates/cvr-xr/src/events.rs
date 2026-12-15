@@ -33,7 +33,8 @@ fn classify_controller_profile(path: &str) -> u32 {
         4
     } else if p.contains("bytedance/pico") || p.contains("pico") {
         5
-    } else if p.contains("steam_frame") || p.contains("deckard") || p.contains("roy") {
+    // the Frame's controllers report /interaction_profiles/valve/frame_controller_valve (seen in the log, 2026-12-14)
+    } else if p.contains("steam_frame") || p.contains("valve/frame") || p.contains("deckard") || p.contains("roy") {
         6
     } else if p.contains("khr/simple") {
         7

@@ -1150,6 +1150,10 @@ static NATIVES: &[Native] = &[
     now(c"VRReloadTuneJoint", crate::mechanics::VRReloadTuneJoint, None, &[p(c"Int32", c"i"), p(c"Float", c"w")]),
     now(c"VRLobbyMenu", crate::mechanics::VRLobbyMenu, None, &[p(c"Int32", c"what"), p(c"handle:IScriptable", c"object")]),
     now(c"VRLobbySaves", crate::mechanics::VRLobbySaves, None, &[p(c"String", c"names")]),
+    now(c"VRHudLayout", crate::mechanics::VRHudLayout, Some(c"Float"), &[p(c"Int32", c"key")]),
+    now(c"VRMenuOpenPhone", crate::mechanics::VRMenuOpenPhone, Some(c"Bool"), &[]),
+    // LOCAL PATCH 39: the loading screen's progress for the port's own bar.
+    now(c"VRLoadingProgress", crate::mechanics::VRLoadingProgress, None, &[p(c"Float", c"progress")]),
     now(c"VRMenuHook", crate::mechanics::VRMenuHook, Some(c"Bool"), &[p(c"Int32", c"kind"), p(c"handle:IScriptable", c"a"), p(c"handle:IScriptable", c"b"), p(c"CName", c"name")]),
     now(c"VRMenuLoadNames", crate::mechanics::VRMenuLoadNames, Some(c"Bool"), &[p(c"Float", c"marker"), p(c"String", c"names")]),
     now(c"VRHolsterNear", crate::mechanics::VRHolsterNear, Some(c"Float"), &[p(c"Float", c"x"), p(c"Float", c"y"), p(c"Float", c"z"), p(c"Int32", c"side")]),

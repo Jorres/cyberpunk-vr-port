@@ -691,7 +691,10 @@ fn mount(depot: *mut c_void) {
         log!("[archive] missing {}\n", archive.display());
         return;
     }
-    let archives: Vec<std::ffi::CString> = vec![cstr(&archive.to_string_lossy())];
+    let mut archives = Vec::new();
+    let wire = dir.join("00_monowire.archive");
+    if wire.is_file() { archives.push(cstr(&wire.to_string_lossy())); }
+    archives.push(cstr(&archive.to_string_lossy()));
     let pointers: Vec<*const c_char> = archives.iter().map(|a| a.as_ptr()).collect();
     let base = cstr(&shown);
     // SAFETY: the adapter finds or makes the group and calls the engine's mounting with these paths.

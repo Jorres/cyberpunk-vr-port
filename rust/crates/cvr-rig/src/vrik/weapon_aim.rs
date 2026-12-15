@@ -657,6 +657,15 @@ pub(crate) unsafe fn sight_line_offset(forward: &[f32; 3]) -> Option<[f32; 3]> {
         Some([x, y, z])
     }
 }
+/// The firing gun's class (provider.rs SetVRWeaponClass): the left gun's own while two guns are in hand.
+fn active_class(left_gun: bool) -> i32 {
+    let left = volatile(&raw const CyberpunkVR_WeaponClassLeft);
+    if left_gun && left > 0 {
+        left
+    } else {
+        volatile(&raw const CyberpunkVR_WeaponClass)
+    }
+}
 /// The cone centre: the game camera's forward as the locate site published it (game forward is +Y).
 fn camera_forward(out: &mut [f32; 3]) -> bool {
     let q = volatile(&raw const g_lastLocateQuat);
@@ -819,8 +828,6 @@ pub unsafe extern "C" fn Hooked_WaPhysicalRayOrigin(rcx: usize, rdx: usize, out:
         ray.mine = true;
         ray.left_gun = left_gun;
         ray.muzzle_seq = volatile(&raw const g_provMuzzleSeq);
-        // Both bases sampled HERE, on the same instant, and carried to the forward callsite.
-        ray.muzzle_forward = forward;
         ray.have_centre = camera_forward(&mut ray.cone_centre);
         count(&CyberpunkVR_DebugPhysicalRayMine);
         let mut lift = [0.0f32; 3];
@@ -837,6 +844,9 @@ pub unsafe extern "C" fn Hooked_WaPhysicalRayOrigin(rcx: usize, rdx: usize, out:
         *out.add(3) = 1.0;
         ray.context = rdx;
         ray.origin = [*out, *out.add(1), *out.add(2)];
+        // Both bases sampled HERE, on the same instant, and carried to the forward callsite: the barrel, turned by
+        // the aim assist toward an enemy it nearly points at (once per shot, from the shot's real origin).
+        ray.muzzle_forward = super::aim_assist::on_shot(ray.origin, forward, ray.muzzle_seq, left_gun, active_class(left_gun));
         RAY.with(|r| r.set(ray));
         count(&CyberpunkVR_DebugPhysicalRayOriginWrites);
         let recoil_seq = ray.muzzle_seq as i32;
@@ -892,13 +902,8 @@ pub unsafe extern "C" fn Hooked_WaPhysicalRayForward(rcx: usize, rdx: usize, out
         // prevents Pellet #0's random spread from shifting the entire buckshot cloud off the sights.
         let mut cone_centre = centre;
         let mut have_cone = have_centre;
-        let active_class = if left_gun && CyberpunkVR_WeaponClassLeft > 0 {
-            CyberpunkVR_WeaponClassLeft
-        } else {
-            CyberpunkVR_WeaponClass
-        };
         let use_camera_centre = CyberpunkVR_ConeCentreFromCamera != 0
-            || (active_class == 3 && have_centre);
+            || (active_class(left_gun) == 3 && have_centre);
         if !use_camera_centre {
             let shot = volatile(&raw const g_provMuzzleSeq);
             let mut cones = CONE.lock().unwrap_or_else(|p| p.into_inner());

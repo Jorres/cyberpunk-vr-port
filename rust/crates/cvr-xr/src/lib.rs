@@ -72,6 +72,8 @@ pub mod present_diag;
 pub mod publish;
 pub mod published;
 pub mod resubmit;
+// LOCAL PATCH 32: the loading screen's spinner as a quad layer turned by the XR thread.
+pub mod loading_spinner;
 pub mod runtime_select;
 pub mod instance;
 pub mod session;

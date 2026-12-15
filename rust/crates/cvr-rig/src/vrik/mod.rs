@@ -17,6 +17,7 @@
 )]
 
 pub mod action_reads;
+pub mod aim_assist;
 pub mod arm;
 pub mod background_pad;
 pub mod blade_pose;
@@ -62,6 +63,7 @@ pub mod left_handed_animation;
 pub mod live_reads;
 pub mod locate_camera;
 pub mod lod_fov;
+pub mod world_ui_sharp;
 pub mod menu_mode;
 pub mod menu_source;
 pub mod menu_surface;

@@ -641,7 +641,11 @@ pub unsafe extern "C" fn cvr_xr_sample_controllers(
         );
         chord.thumbrest_shift = f.gameplay_active && thumbrest && cvr_input::modifier::thumbrest_held(tick) && !captured;
         // The click's owner resolved before either chord sees L3.
-        dpad_chord(ctrl, &mut chord, CyberpunkVR_DpadChordStick, scanner_claim, grenade_claim != 0);
+        // LOCAL PATCH 29 (_vr_patches\29-frame-left-click-l3): the Steam Frame has a real D-pad on the left controller
+        // (its own bits, below), so the left click is no D-pad modifier there: `left_free` false skips only the stick
+        // chord. A click no other owner takes is then plain L3: one frame on a quick release, held after HOLD_MS.
+        let frame_dpad = crate::events::cvr_xr_controller_profile() == 6;
+        dpad_chord(ctrl, &mut chord, CyberpunkVR_DpadChordStick, scanner_claim, grenade_claim != 0 && !frame_dpad);
         // Left-handed with traded sticks (xr_left_handed_bindings >= 2): weapon-hand stick is LEFT (slide release /
         // combat gadget), off-hand stick is RIGHT (cyberware chord / deferred sprint). Prevents left-hand grip + stick
         // click from tripping the cyberware chord and zeroing ctrl.left_grip (dropping the held firearm!).
@@ -720,7 +724,11 @@ pub unsafe extern "C" fn cvr_xr_sample_controllers(
         }
         // seated, the click held on is the game's own L3 (the autodrive's hold)
         let driving = f.gameplay_active && f.sync_ok && focused && !menu && !captured && core::ptr::read_volatile(&raw const g_isInVehicle);
-        let held_l3 = owners.deferred.hold(driving, tick);
+        // LOCAL PATCH 29: on foot with the Frame the same hold, so a held click is the game's held L3 (ToggleSprint held:
+        // what mods such as Idle Anywhere wait for)
+        let frame_on_foot = frame_dpad && f.gameplay_active && f.sync_ok && focused && !menu && !captured
+            && !core::ptr::read_volatile(&raw const g_isInVehicle);
+        let held_l3 = owners.deferred.hold(driving || frame_on_foot, tick);
         if held_l3 {
             ctrl.buttons |= XB_LEFT_THUMB;
         }
@@ -728,8 +736,13 @@ pub unsafe extern "C" fn cvr_xr_sample_controllers(
         static HELD_L3: AtomicBool = AtomicBool::new(false);
         static HELD_L3_SAID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
         if held_l3 && !HELD_L3.swap(true, Ordering::Relaxed) && HELD_L3_SAID.fetch_add(1, Ordering::Relaxed) < 4 {
-            log!("[input] in the driver's seat the left stick's click held on: the game's own L3 held (its autodrive hold)
+            if driving {
+                log!("[input] in the driver's seat the left stick's click held on: the game's own L3 held (its autodrive hold)
 ");
+            } else {
+                log!("[input] Steam Frame, on foot: the left stick's click held on: the game's own L3 held (local patch 29)
+");
+            }
         } else if !held_l3 {
             HELD_L3.store(false, Ordering::Relaxed);
         }

@@ -55,8 +55,52 @@ pub struct CaptionText {
     pub right_to_left: bool,
 }
 
+/// LOCAL PATCH 30 (game folder _vr_patches\30-loading-cluster-only): the loading screen shows only the game's
+/// spinner and progress bar. `crop` is that part of the game's 3840x2160 loading layout (left, top, right, bottom);
+/// it hangs `width` m wide, `drop` m below the eyes, its black see-through (light added to the dark, light under
+/// `black_point` dropped) so no rectangle shows. The boot notice (a screen with a caption) is left as it was.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cluster {
+    pub crop: [f32; 4],
+    pub width: f32,
+    pub drop: f32,
+    pub black_point: f32,
+    /// LOCAL PATCH 32: the port's own spinner (cvr-xr loading_spinner.rs) in place of the game's: its centre x, y and
+    /// side in the same layout units (side 0: the game's spinner stays). The picture then stops short of it.
+    pub spinner: [f32; 3],
+    /// LOCAL PATCH 39: the game's progress bar's outer rectangle in layout units (left, top, right, bottom), for the
+    /// port's own bar (cvr-xr loading_spinner.rs); zero width: none.
+    pub bar: [f32; 4],
+}
+
+impl Cluster {
+    /// LOCAL PATCH 32: the part of `crop` the picture shows: all of it, or up to the port's spinner when it is on and
+    /// lies in the crop's right part (the game's own spinner left out).
+    fn shown(&self) -> [f32; 4] {
+        let [cx, _, side] = self.spinner;
+        let mut shown = self.crop;
+        if side > 0.0 && cx > 0.5 * (self.crop[0] + self.crop[2]) {
+            shown[2] = cmath::clamp(cx - 0.6 * side, shown[0] + 1.0, shown[2]);
+        }
+        shown
+    }
+}
+
+/// The loading layout's design size (ink's UltraHD root).
+const DESIGN_W: f32 = 3840.0;
+const DESIGN_H: f32 = 2160.0;
+
 /// cvr::loading::Screen.
 pub struct Screen {
+    /// LOCAL PATCH 30: the cluster the next loading screens show instead of the whole window (None: the whole window).
+    cluster: Option<Cluster>,
+    /// LOCAL PATCH 32: where the port's spinner hangs this frame (its centre, facing the player) and its side, m.
+    spinner_at: Option<(Pose, f32)>,
+    /// LOCAL PATCH 39: where the port's bar hangs this frame (its centre, facing the player), its width and height and
+    /// metres per layout unit.
+    bar_at: Option<(Pose, f32, f32, f32)>,
+    /// LOCAL PATCH 39: the game's picture not painted (the port draws the bar and the spinner itself).
+    hide_picture: bool,
     quads: SpaceQuads,
     caption: Caption,
     picture: Option<ID3D12Resource>,
@@ -79,6 +123,10 @@ pub struct Screen {
 impl Default for Screen {
     fn default() -> Self {
         Screen {
+            cluster: None,
+            spinner_at: None,
+            bar_at: None,
+            hide_picture: false,
             quads: SpaceQuads::default(),
             caption: Caption::default(),
             picture: None,
@@ -194,6 +242,37 @@ fn transition(
 const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 impl Screen {
+    /// LOCAL PATCH 30: the cluster the loading screens show (None: the whole window). Set while the screen is not up.
+    pub fn set_cluster(&mut self, cluster: Option<Cluster>) {
+        self.cluster = cluster;
+    }
+
+    /// LOCAL PATCH 32: where the port's spinner hangs (in the eyes' space) and its side, m; None when no loading
+    /// cluster with a spinner is shown.
+    pub fn spinner_at(&self) -> Option<(Pose, f32)> {
+        self.spinner_at
+    }
+
+    /// LOCAL PATCH 39: where the port's bar hangs (centre pose, width, height, metres per layout unit); None when no
+    /// loading cluster with a bar is shown.
+    pub fn bar_at(&self) -> Option<(Pose, f32, f32, f32)> {
+        self.bar_at
+    }
+
+    /// LOCAL PATCH 39: paint the game's picture (false: the port draws the bar and the spinner itself).
+    pub fn set_hide_picture(&mut self, hide: bool) {
+        self.hide_picture = hide;
+    }
+
+    /// The cluster this screen shows: not for the boot notice (a caption or the intro's heading).
+    fn active_cluster(&self) -> Option<Cluster> {
+        if self.at.has_caption || self.at.has_heading {
+            None
+        } else {
+            self.cluster
+        }
+    }
+
     /// Begin: placed by a located head only (until there is one, the dark alone). True when it came up now.
     fn begin(
         &mut self,
@@ -440,6 +519,22 @@ impl Screen {
         heading_valid: bool,
     ) -> bool {
         let dark = [0.0f32, 0.0, 0.0, 1.0];
+        // LOCAL PATCH 30: the cluster's part of the window's 16:9 part, and that part's width over its height.
+        let cluster = self.active_cluster();
+        let mut cropped = *uv;
+        let mut aspect = aspect;
+        if let Some(c) = cluster {
+            let (du, dv) = (uv[2] - uv[0], uv[3] - uv[1]);
+            let shown = c.shown();
+            cropped = [
+                uv[0] + du * shown[0] / DESIGN_W,
+                uv[1] + dv * shown[1] / DESIGN_H,
+                uv[0] + du * shown[2] / DESIGN_W,
+                uv[1] + dv * shown[3] / DESIGN_H,
+            ];
+            aspect *= ((shown[2] - shown[0]) / DESIGN_W) / cmath::max((shown[3] - shown[1]) / DESIGN_H, 1e-4);
+        }
+        let uv = &cropped;
         if let (true, Some(window)) = (self.fresh, window) {
             // A new picture of the window this frame: the first eye drawn makes it, before its own target is bound.
             self.fresh = false;
@@ -453,6 +548,8 @@ impl Screen {
         if !self.quads.fill(device, list, eye, &dark) {
             return false;
         }
+        self.spinner_at = None;
+        self.bar_at = None;
         if !self.up || !self.held || !self.ready {
             return true;
         }
@@ -475,6 +572,47 @@ impl Screen {
         };
         screen.width = screen.height * aspect;
         let opacity = self.opacity * self.shown;
+        if let Some(c) = cluster {
+            // LOCAL PATCH 30: the cluster alone, `width` wide, `drop` below the eyes, its black the void's.
+            // The whole crop is `width` wide, centred there; the picture is its shown part, in its place.
+            let metres = cmath::max(c.width, 0.01) / cmath::max(c.crop[2] - c.crop[0], 1.0);
+            let shown = c.shown();
+            screen.width = (shown[2] - shown[0]) * metres;
+            screen.height = screen.width / aspect;
+            screen.pose.position.y -= c.drop;
+            let centre = (0.5 * (c.crop[0] + c.crop[2]), 0.5 * (c.crop[1] + c.crop[3]));
+            let frame = screen.pose;
+            let at = |x: f32, y: f32| {
+                let v = rotate_vector(&frame.orientation, Vec3 { x: (x - centre.0) * metres, y: -(y - centre.1) * metres, z: 0.0 });
+                Vec3 { x: frame.position.x + v.x, y: frame.position.y + v.y, z: frame.position.z + v.z }
+            };
+            screen.pose.position = at(0.5 * (shown[0] + shown[2]), 0.5 * (shown[1] + shown[3]));
+            let [sx, sy, side] = c.spinner;
+            if side > 0.0 {
+                self.spinner_at = Some((Pose { orientation: frame.orientation, position: at(sx, sy) }, side * metres));
+            }
+            let [bx0, by0, bx1, by1] = c.bar;
+            if bx1 > bx0 && by1 > by0 {
+                let pose = Pose { orientation: frame.orientation, position: at(0.5 * (bx0 + bx1), 0.5 * (by0 + by1)) };
+                self.bar_at = Some((pose, (bx1 - bx0) * metres, (by1 - by0) * metres, metres));
+            }
+            if self.hide_picture {
+                return true;
+            }
+            return self.quads.draw(
+                device,
+                list,
+                eye,
+                pose,
+                fov,
+                self.picture.as_ref(),
+                self.picture_format,
+                &screen,
+                Blend::Light,
+                opacity,
+                cmath::clamp(c.black_point, 0.0, 0.95),
+            );
+        }
         if !self.quads.draw(
             device,
             list,

@@ -251,6 +251,93 @@ fn veh_cam_blend_step(in_vehicle: bool, veh_transition: bool, current_veh_off: [
     let active_taken = if in_vehicle { current_taken.unwrap_or(b.last_taken) } else { b.last_taken };
     (w, [active_veh[0] * w, active_veh[1] * w, active_veh[2] * w], active_taken)
 }
+/// LOCAL PATCH 26 (vehicle seat recenter): the head's planar residual the seat takes off.
+///
+/// Seated, the view is the game's seat camera plus `(HMD - consumed)` rotated by the view's heading. `consumed` is the
+/// roomscale ledger, frozen while mounted, so whatever planar residual it held at the mount (the head's lead over a
+/// capsule a wall or the vehicle refused, the eye's lever from the room turn since the last recenter, and every head
+/// move made while roomscale was suspended -- earlier rides, enter/exit animations, scenes, workspots, ladders) became
+/// a fixed offset off the seat camera, a different one on every mount. On the first seated frame of each mount the
+/// residual is captured and taken off the anchor recipe's tracking offset (the camera write, the hands and the solve
+/// all compose from that recipe), glided in so the view does not jump; on the way out it fades with the vehicle blend.
+/// Height is left alone. A recenter inside the vehicle starts clean (the new origin's ledger is empty) and keeps none.
+///
+/// REMOVE THIS (SeatRecenter, seat_recenter_step and its call below) once iPowerTech's seat recenter is in the source
+/// being built: iPowerTech/cyberpunk-vr-port commit 0c719fbce "Vehicles: the view recenters on the player once the seat
+/// is taken" (cvr_xr_request_seat_recenter in cvr-xr tracking.rs, called from patch_camera.rs track_mount), proposed
+/// for upstream in dariulone/cyberpunk-vr-port issue #446. It fixes the same offset by moving the tracking base.
+/// If both are built, the guard in seat_recenter_step stands this one down for the mount (see the origin check there).
+struct SeatRecenter {
+    origin: u64,
+    was_in_vehicle: bool,
+    captured: bool,
+    offset: [f32; 2],
+    glide: f32,
+    qpc: i64,
+}
+static SEAT_RECENTER: Mutex<SeatRecenter> =
+    Mutex::new(SeatRecenter { origin: 0, was_in_vehicle: false, captured: false, offset: [0.0; 2], glide: 0.0, qpc: 0 });
+const SEAT_RECENTER_ENABLED: bool = true;
+const SEAT_RECENTER_GLIDE_S: f32 = 0.35;
+/// A residual larger than this is not a posture (a teleport, a broken ledger): leave the seat as the port had it.
+const SEAT_RECENTER_MAX_M: f32 = 0.60;
+/// `residual`: this frame's planar `(HMD - consumed) * scale` in the recenter axes (right, forward), metres.
+/// `veh_w`: the vehicle blend's weight (1 seated, fading to 0 after an exit). Returns the offset to take off.
+fn seat_recenter_step(in_vehicle: bool, seated: bool, origin: u64, residual: [f32; 2], veh_w: f32) -> [f32; 2] {
+    if !SEAT_RECENTER_ENABLED {
+        return [0.0; 2];
+    }
+    let mut s = SEAT_RECENTER.lock().unwrap_or_else(|e| e.into_inner());
+    let (now, freq) = super::env::qpc();
+    let dt = if s.qpc != 0 && freq > 0 { ((now - s.qpc) as f64 / freq as f64).clamp(0.0, 0.1) as f32 } else { 0.0 };
+    s.qpc = now;
+    if origin != s.origin {
+        // A recenter (or the first frame): the new origin's head and ledger both start at zero, nothing to take off.
+        // Recentred in the seat, that IS the seat's rest; on foot, the next mount captures.
+        // THE GUARD AGAINST A SECOND SEAT RECENTER: iPowerTech's (see the struct) recenters the tracking origin a frame
+        // after the seat is taken, so from then on this mount keeps no offset of its own and the two never stack (the
+        // glide has moved the view by under a millimetre by then). A manual recenter in the seat stands it down the same way.
+        if in_vehicle && s.captured && s.offset != [0.0; 2] {
+            super::env::log("[seat-recenter] tracking recentered during the mount: standing down for this mount\n");
+        }
+        s.origin = origin;
+        s.offset = [0.0; 2];
+        s.glide = 1.0;
+        s.captured = in_vehicle;
+    }
+    if in_vehicle && !s.was_in_vehicle {
+        // A new mount: capture again once seated (a re-mount inside the exit fade restarts from zero).
+        s.captured = false;
+        s.offset = [0.0; 2];
+        s.glide = 0.0;
+    }
+    s.was_in_vehicle = in_vehicle;
+    if in_vehicle && !s.captured && seated {
+        let [x, y] = residual;
+        let len = sqrt(x * x + y * y);
+        s.offset = if x.is_finite() && y.is_finite() && len <= SEAT_RECENTER_MAX_M { [x, y] } else { [0.0; 2] };
+        s.captured = true;
+        s.glide = 0.0;
+        super::env::log(&format!(
+            "[seat-recenter] mounted: residual ({:.3}, {:.3}) m, {:.3} m off the seat -> {}\n",
+            x,
+            y,
+            len,
+            if s.offset != [0.0; 2] { "taken off" } else { "kept (out of range)" }
+        ));
+    }
+    if !in_vehicle && veh_w <= 1e-4 {
+        s.captured = false;
+        s.offset = [0.0; 2];
+        return [0.0; 2];
+    }
+    if s.captured {
+        s.glide = (s.glide + dt / SEAT_RECENTER_GLIDE_S).min(1.0);
+    }
+    let g = s.glide * s.glide * (3.0 - 2.0 * s.glide);
+    let k = if in_vehicle { g } else { g * veh_w };
+    [s.offset[0] * k, s.offset[1] * k]
+}
 fn tick_ms() -> u64 {
     // SAFETY: a function pointer the tests set, or GetTickCount64.
     unsafe { super::gestures::now_ms() }
@@ -1044,8 +1131,19 @@ unsafe fn locate(rbx: *mut f32, xmm0: f32) {
                 anchor.tracking_offset.y += veh_part.y;
                 anchor.tracking_offset.z += veh_part.z;
             }
-            cvr_camera_anchor_recipe_publish(&anchor);
             let consumed = if CyberpunkVR_OneSamplePerFrame != 0 { xr_consumed } else { consumed_at(xr_pose.origin_serial) };
+            // LOCAL PATCH 26: the seat's rest is where the head was when V sat down, not the on-foot ledger's.
+            // Remove with SeatRecenter once iPowerTech's seat recenter (commit 0c719fbce) is merged; see SeatRecenter.
+            let seat_off = seat_recenter_step(
+                g_isInVehicle,
+                xr_pose.valid && cvr_body::policy::is_seated_vehicle_state(veh_state),
+                xr_pose.origin_serial,
+                [(xr_pose.pos[0] - consumed.x) * pos_scale, (-xr_pose.pos[2] - consumed.y) * pos_scale],
+                veh_w,
+            );
+            anchor.tracking_offset.x -= seat_off[0];
+            anchor.tracking_offset.y -= seat_off[1];
+            cvr_camera_anchor_recipe_publish(&anchor);
             local_right -= consumed.x * pos_scale;
             local_forward -= consumed.y * pos_scale;
             let p = xr_pose.pos;

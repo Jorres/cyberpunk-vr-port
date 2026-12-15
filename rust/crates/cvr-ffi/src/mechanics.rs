@@ -124,6 +124,7 @@ mod dev_cmd;
 mod dev_devices;
 pub(crate) mod quickboot;
 pub(crate) mod arm_b;
+mod aim_assist;
 mod aim_threat;
 mod attachment_recoil;
 pub(crate) mod launcher_ready;
@@ -587,6 +588,7 @@ fn update_frame() -> bool {
         vehicle_hands::tick(dt);
         arm_b::tick(dt);
         aim_threat::tick();
+        aim_assist::tick();
         wilson_range::tick();
         shooting_range::tick(dt);
         vrcam_select::tick();
@@ -639,6 +641,7 @@ pub(in crate::mechanics) fn detach_session_handles() {
     hud_panel::detach();
     force_fpp::detach();
     aim_threat::detach();
+    aim_assist::detach();
     menu_wheel::detach();
     menu_main::detach();
     ladder::clear_captured();
@@ -732,6 +735,7 @@ pub unsafe extern "C" fn exit(_app: *mut GameApplication) -> bool {
         vehicle_hands::shutdown();
         arm_b::shutdown();
         aim_threat::shutdown();
+        aim_assist::shutdown();
         wilson_range::shutdown();
         shooting_range::shutdown();
         story_attention::shutdown();
@@ -1098,6 +1102,56 @@ pub unsafe extern "C" fn VRLobbyMenu(_this: *mut c_void, frame: *mut StackFrame,
         }
     }
     lobby::menu_event(what, obj);
+}
+/// Patch 44. Read a layout field, or advance the controller editor with -1.
+/// # Safety
+/// Called with the engine's Int32 argument frame and Float result slot.
+#[no_mangle]
+pub unsafe extern "C" fn VRHudLayout(_this: *mut c_void, frame: *mut StackFrame, out: *mut c_void, _unused: i64) {
+    unsafe {
+        let mut key = 0i32;
+        if let Some(frame) = frame.as_mut() {
+            frame.get_parameter(&mut key as *mut i32);
+            frame.finish_params();
+        }
+        if !out.is_null() { *out.cast::<f32>() = cvr_rig::hud_editor::read(key); }
+    }
+}
+/// VRMenuOpenPhone() -> Bool: LOCAL PATCH 31 -- the phone's D-pad hold opens (or closes) the VR menu's phone page;
+/// false leaves the hold to the game's flat phone (menu_main::open_phone).
+///
+/// # Safety
+/// The engine's native call.
+#[no_mangle]
+pub unsafe extern "C" fn VRMenuOpenPhone(_this: *mut c_void, frame: *mut StackFrame, out: *mut c_void, _unused: i64) {
+    // SAFETY: the engine's frame and result slot.
+    unsafe {
+        if let Some(frame) = frame.as_mut() {
+            frame.finish_params();
+        }
+        let r = menu_main::open_phone();
+        if !out.is_null() {
+            *out.cast::<bool>() = r;
+        }
+    }
+}
+/// VRLoadingProgress(progress: Float): LOCAL PATCH 39 (_vr_patches\39-loading-bar-locked) -- the loading screen's
+/// progress, 0..1, as the game's LoadingScreenProgressBarController.SetProgress sets it (the local patch script wraps
+/// it); the port draws the bar from it beside its spinner (cvr-xr loading_spinner.rs).
+///
+/// # Safety
+/// The engine's native call.
+#[no_mangle]
+pub unsafe extern "C" fn VRLoadingProgress(_this: *mut c_void, frame: *mut StackFrame, _out: *mut c_void, _unused: i64) {
+    let mut progress = 0.0f32;
+    // SAFETY: the engine's frame.
+    unsafe {
+        if let Some(frame) = frame.as_mut() {
+            frame.get_parameter(&mut progress as *mut f32);
+            frame.finish_params();
+        }
+    }
+    cvr_xr::loading_spinner::set_progress(progress);
 }
 /// VRMenuHook(kind, a, b, name) -> Bool: one of the game's hooks the VR menu's Lua host keeps (the vendor routing, the
 /// stash, the in-game menu controller; CyberpunkVRPort_Menu/init.lua) -- true where an Override gives its own result.

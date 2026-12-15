@@ -8,6 +8,7 @@
 //!   vr_overlay  the settings panel in VR: its placement, the pointer, the L3 + R3 hold (formerly
 //!               src/Overlay/VrOverlay.cpp, with include/Overlay/VrInteraction.hpp's pose policy)
 pub mod aim_dwell;
+pub mod aim_assist;
 pub mod optic_hinge;
 pub mod hand_filter;
 pub mod hand_kick;

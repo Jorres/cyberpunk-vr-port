@@ -721,6 +721,7 @@ fn build_game(m: &mut Menu, p: &Handle) {
         items.push(It { key: "load", label: d::label("UI-ScriptExports-LoadGame0", &m.tx("load")), event: None, section: Some("load"), confirm: None, go: None });
     }
     items.push(It { key: "cog", label: d::label("UI-Labels-Settings", &m.tx("options")), event: None, section: Some("game_settings"), confirm: None, go: None });
+    items.push(It { key: "cog", label: "HUD Editor".into(), event: None, section: Some("hud_editor"), confirm: None, go: None });
     items.push(It { key: "credits", label: d::label("UI-Labels-Credits", &m.tx("credits")), event: Some("OnCreditsPicker"), section: None, confirm: None, go: None });
     items.push(It { key: "exit", label: d::label("UI-Labels-ExitToMenu", &m.tx("exit")), event: None, section: None, confirm: Some(m.tx("confirmExit")), go: Some(d::exit_to_main_menu) });
     items.push(It { key: "quit", label: d::label("UI-Labels-CloseGame", &m.tx("quit")), event: None, section: None, confirm: Some(m.tx("confirmQuit")), go: Some(d::exit_game) });
@@ -736,7 +737,10 @@ fn build_game(m: &mut Menu, p: &Handle) {
             "p1",
             label,
             Rc::new(move |m, _| {
-                if let Some(s) = section {
+                if section == Some("hud_editor") {
+                    close(m);
+                    cvr_rig::hud_editor::start();
+                } else if let Some(s) = section {
                     open_section(m, Some(s), true);
                 } else if go.is_none() {
                     pause_page(m, event);
@@ -1067,6 +1071,7 @@ fn capture(on: bool) {
 // ---------------------------------------------------------------- opening and closing
 /// M.open: the menu before the eyes (an initial section open); false when it cannot open now.
 pub(super) fn open(m: &mut Menu, cam: Option<Cam>, initial: Option<&str>) -> bool {
+    cvr_rig::hud_editor::stop();
     if !super::menu_vendor::interface_enabled() {
         return false;
     }
@@ -1441,6 +1446,34 @@ fn finish(m: &mut Menu, hand: usize, by: &'static str, cancel: bool) {
         }
     }
 }
+/// [local patch 20] How far (canvas px, 3200 px = 1 m) past a visible button the beam still shows: the column's gaps.
+const BEAM_REACH: f64 = 120.0;
+/// [local patch 20] The ray at (x, y) is on something of the menu: a shown glass plate, the summary or resource
+/// readout, or within BEAM_REACH of a visible button. Only the beam uses it; presses still need a button.
+fn beam_surface(m: &Menu, x: f64, y: f64) -> bool {
+    let on = |r: &GRect| r.visible && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+    if m.glass_on && m.glass_rects.iter().any(on) {
+        return true;
+    }
+    if m.summary_rect.as_ref().is_some_and(on) || m.resource_rect.as_ref().is_some_and(on) {
+        return true;
+    }
+    m.buttons.iter().any(|b| {
+        if !b.visible.get() || b.blocker.get() {
+            return false;
+        }
+        let mut by = b.y.get();
+        if let Some(v) = &b.view {
+            let v = v.borrow();
+            if !v.contains(x, y) {
+                return false;
+            }
+            by = v.y + b.y.get() - v.offset;
+        }
+        let bx = b.x.get();
+        x >= bx - BEAM_REACH && x <= bx + b.w + BEAM_REACH && y >= by - BEAM_REACH && y <= by + b.h + BEAM_REACH
+    })
+}
 fn busy_with(p: &HandP, by: &str) -> bool {
     p.drag_by == Some(by) || p.pend.as_ref().is_some_and(|g| g.by == by) || p.scroll.as_ref().is_some_and(|s| s.1 == by)
 }
@@ -1551,6 +1584,8 @@ fn pointers(m: &mut Menu, cam: &Cam, c: V3, r: V3, u: V3) {
             rb = button_at(m, x, y);
         }
         let ray_on = rb.is_some();
+        // [local patch 20] the beam also between the buttons; the cursor ring stays on buttons only
+        let beam_on = ray_on || matches!((ray_x, ray_y), (Some(x), Some(y)) if beam_surface(m, x, y));
         if let (Some(b), Some(x), Some(y)) = (rb.clone(), ray_x, ray_y) {
             add_hover(&mut hover, &b);
             let size = if m.hands[hand - 1].trig || m.hands[hand - 1].stick.scroll.is_some() { 16.0 } else { 22.0 };
@@ -1587,7 +1622,7 @@ fn pointers(m: &mut Menu, cam: &Cam, c: V3, r: V3, u: V3) {
         if super::reload_reach::on() {
             publish_ray(hand - 1, origin, hit, ray, cam);
         }
-        beam(m, hand - 1, ray_on, [f(origin[0]), f(origin[1]), f(origin[2])], [f(hit[0]), f(hit[1]), f(hit[2])], f(ray[2]), cam);
+        beam(m, hand - 1, beam_on, [f(origin[0]), f(origin[1]), f(origin[2])], [f(hit[0]), f(hit[1]), f(hit[2])], f(ray[2]), cam);
     }
     // the tour's hovered button stays hovered while its step lasts (the pointers above would let it go next frame)
     let held = TOUR_HOVER.with(|t| t.borrow().clone());
@@ -2063,6 +2098,31 @@ pub(super) fn release(m: &mut Menu) {
 }
 pub(super) fn open_centred(m: &mut Menu, initial: Option<&str>) -> bool {
     open(m, camera(), initial)
+}
+/// LOCAL PATCH 31 (game folder _vr_patches\31-phone-hold-vr-menu): the phone's D-pad hold (PhoneInteract hold, no
+/// incoming call; the patch's redscript wraps NewHudPhoneGameController.OnAction) opens this menu on its phone page
+/// instead of the game's flat contact list. True when the hold was taken here: the menu opened on the phone, went to
+/// the phone page, or closed (the page was already up), or the mirror/Glamdoc/frame/wardrobe owns it (nothing done).
+/// False -- the game's own phone opens -- outside a running VR session, from inside the menu's own call, or when the
+/// menu cannot open now (interface off, pre-game, a transition, full-body calibration).
+pub(in crate::mechanics) fn open_phone() -> bool {
+    if !cvr_xr::events::session_running() || IN_MENU.with(|c| c.get()) {
+        return false;
+    }
+    with(|m| {
+        if m.open {
+            if standalone(m) {
+                return true;
+            }
+            if m.section.as_deref() == Some("contacts") {
+                close(m);
+            } else {
+                open_section(m, Some("contacts"), true);
+            }
+            return true;
+        }
+        open_centred(m, Some("contacts"))
+    })
 }
 /// The menu's and the wheel's frame (init.lua's onUpdate: Menu.update, then Wheel.update with the menu's state).
 pub(in crate::mechanics) fn tick_frame(dt: f32) {

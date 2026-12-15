@@ -113,6 +113,14 @@ pub unsafe extern "C" fn cvr_xr_resubmit_last_frame(
         // The extras point at the persistent, mutable overlay objects, not copies: validated again on held-frame
         // cycles, not only when each HUD was prepared.
         last.extra_count = crate::swapchains::filter_submittable_quads(last.extra.as_mut_ptr(), (last.extra_count as usize).min(MAX_EXTRA) as u32);
+        // LOCAL PATCH 32: the loading spinner keeps turning in a held frame (or leaves it once the loading screen ends).
+        last.extra_count = crate::loading_spinner::refresh_held(
+            last.extra.as_mut_ptr(),
+            last.extra_count.min(MAX_EXTRA as u32),
+            MAX_EXTRA as u32,
+            display_time,
+            local,
+        );
         let mut count = 1usize;
         for i in 0..(last.extra_count as usize).min(MAX_EXTRA) {
             layers[count] = last.extra[i];
@@ -203,6 +211,25 @@ pub unsafe extern "C" fn cvr_xr_end_without_picture(
             }
             crate::xr_rates::cvr_xr_mark(b'E');
             return;
+        }
+        // LOCAL PATCH 32: no held frame to send while the loading spinner is up -- the spinner alone over the void.
+        if should_render {
+            let mut layers = [core::ptr::null::<xr::CompositionLayerBaseHeader>(); 8];
+            let n = crate::loading_spinner::alone(display_time, xr::Space::from_raw(local_space), layers.as_mut_ptr(), layers.len());
+            if n > 0 {
+                let info = xr::FrameEndInfo {
+                    ty: xr::StructureType::FRAME_END_INFO,
+                    next: core::ptr::null(),
+                    display_time: xr::Time::from_nanos(display_time),
+                    environment_blend_mode: xr::EnvironmentBlendMode::OPAQUE,
+                    layer_count: n as u32,
+                    layers: layers.as_ptr(),
+                };
+                if xrEndFrame(xr::Session::from_raw(session), &info).into_raw() >= 0 {
+                    crate::xr_rates::cvr_xr_mark(b'E');
+                    return;
+                }
+            }
         }
         let info = xr::FrameEndInfo {
             ty: xr::StructureType::FRAME_END_INFO,

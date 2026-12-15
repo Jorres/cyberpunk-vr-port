@@ -687,7 +687,10 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
         vr.buttons &= !0x4000;
         st.pad.buttons &= !0x4000;
     }
-    if cvr_cpp_vrui_captures_input() {
+    let editing = crate::hud_editor::capture(vr.buttons,
+        [vr.left_thumb_x, vr.left_thumb_y, vr.right_thumb_x, vr.right_thumb_y],
+        vr.left_grip > 0.45, vr.right_trigger > 0.45);
+    if editing || cvr_cpp_vrui_captures_input() {
         m.close_trigger_route();
         m.scanner_latch = false;
         st.pad = Gamepad::default();
@@ -697,6 +700,8 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
         for slot in [30, 49, K_RIGHT_SECONDARY_BTN, K_LEFT_SECONDARY_BTN, K_RIGHT_STICK_CLICK, K_RIGHT_TRIGGER_ANALOG, K_LEFT_TRIGGER_ANALOG] {
             cvr_cpp_xr_set_shared_slot(slot, 0.0);
         }
+        crate::monowire::GATE.store(64,Ordering::Relaxed);
+        cvr_cyberware_publish_grips(false,false);
         GRIP_ANALOG[0].store(0.0f32.to_bits(), Ordering::Relaxed);
         GRIP_ANALOG[1].store(0.0f32.to_bits(), Ordering::Relaxed);
         set_left_grip(0.0, "the VR UI takes the input", physical.left_grip);
@@ -879,6 +884,8 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
         cvr_cpp_xr_set_shared_slot(K_RIGHT_SECONDARY_BTN, 0.0);
         cvr_cpp_xr_set_shared_slot(K_LEFT_SECONDARY_BTN, 0.0);
         cvr_cpp_xr_set_shared_slot(K_RIGHT_STICK_CLICK, 0.0);
+        crate::monowire::GATE.store(64,Ordering::Relaxed);
+        cvr_cyberware_publish_grips(false,false);
         GRIP_ANALOG[0].store(0.0f32.to_bits(), Ordering::Relaxed);
         GRIP_ANALOG[1].store(0.0f32.to_bits(), Ordering::Relaxed);
         set_left_grip(0.0, "a menu, the keypad or a braindance", physical.left_grip);
@@ -908,9 +915,26 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
     let cyberware_kind = cvr_cyberware_selected_kind();
     let head_aim = cvr_anim_is_head_aim_weapon_active();
     let physical_cyberware = ((1..=3).contains(&cyberware_kind) || cyberware_kind == 5) && menu_mode == 0 && !head_aim;
-    let wire_owns_grip = physical_cyberware && cyberware_kind == 3 && !on_ladder;
     let scanner_vision = cvr_input_scanner_vision();
     let scanner_active = scanner_vision == 1 && menu_mode == 0;
+    let mut wire_owns_grip=false;
+    let mut wire=[false;2];
+    if cyberware_kind==3 {
+        use crate::monowire::{buttons,TRIGGERS,BOTH,RAW,GATE};
+        let byte=|x:f32| (x.clamp(0.,1.)*255.).round() as u32;
+        let raw=byte(physical.left_grip) | byte(physical.right_grip)<<8 |
+            byte(physical.left_trigger)<<16 | byte(physical.right_trigger)<<24;
+        RAW.store(raw,Ordering::Release);
+        let blocked=[!physical_cyberware,on_ladder,device_takeover,in_braindance||bd_active,
+            !gameplay_screen,g_isInVehicle,menu_capture||ui_popup_open,scanner_active];
+        let gate=blocked.iter().enumerate().fold(0u32,|v,(i,b)|v|((*b as u32)<<i));
+        GATE.store(gate,Ordering::Relaxed);
+        let triggers=TRIGGERS.load(Ordering::Acquire);
+        wire=buttons(gate==0,BOTH.load(Ordering::Acquire),triggers,raw);
+        // Keep the scanner's raw analog inputs. Suppress native block while deploying.
+        if triggers && (wire[0]||wire[1]) {st.pad.left_trigger=0;}
+        wire_owns_grip=gate==0 && (!triggers || wire[0] || wire[1]);
+    }
     let firearm_trigger = g_VRBind == 4
         && gameplay_screen
         && !ui_popup_open
@@ -930,7 +954,7 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
     if firearm_trigger {
         rt = if fire_held { 255 } else { 0 };
     }
-    cvr_cyberware_publish_grips(wire_owns_grip && physical.left_grip > 0.5, wire_owns_grip && physical.right_grip > 0.5);
+    cvr_cyberware_publish_grips(wire[0],wire[1]);
     let mut scanner_hold;
     {
         let enabled = CyberpunkVR_ScannerGesture != 0 && gameplay_screen && !menu_capture && !cvr_cpp_lobby_world_shown();

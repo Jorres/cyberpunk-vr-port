@@ -6,6 +6,7 @@
 //!   reflex                                   NVIDIA Reflex's options policy and timing ABI (the hook is vrik::reflex_hook)
 //!   vrik (feature `engine`)                  the solve itself, on the globals it shares with the C++ half; linked
 //!                                            only where those are defined (the DLL, tools/vrik_tests)
+pub mod hud_editor;
 pub mod data;
 pub mod gestures;
 pub mod ladder;
@@ -18,6 +19,7 @@ pub mod reflex;
 pub mod skeleton;
 pub mod wheel;
 pub mod wire;
+pub mod monowire;
 #[cfg(feature = "engine")]
 pub mod vrik;
 
